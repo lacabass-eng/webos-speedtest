@@ -1,0 +1,144 @@
+name: Build webOS IPK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Prepare app files and icons
+        run: |
+          mkdir -p app dist
+          cat <<'EOF' > app/appinfo.json
+          {
+            "id": "hu.sajat.speedtest",
+            "version": "1.0.0",
+            "vendor": "DIY",
+            "type": "web",
+            "main": "index.html",
+            "title": "SpeedTest TV",
+            "icon": "icon.png",
+            "largeIcon": "largeIcon.png",
+            "uiRevision": 2
+          }
+          EOF
+
+          cat <<'EOF' > app/index.html
+          <!DOCTYPE html>
+          <html lang="hu">
+          <head>
+            <meta charset="UTF-8">
+            <title>SpeedTest TV</title>
+            <link rel="stylesheet" href="style.css">
+          </head>
+          <body>
+            <div class="container">
+              <h1>Internetsebesség-mérő</h1>
+              <div class="results">
+                <div class="card"><div class="label">PING</div><div class="value"><span id="ping">--</span> <small>ms</small></div></div>
+                <div class="card"><div class="label">LETÖLTÉS</div><div class="value"><span id="download">--</span> <small>Mbps</small></div></div>
+                <div class="card"><div class="label">FELTÖLTÉS</div><div class="value"><span id="upload">--</span> <small>Mbps</small></div></div>
+              </div>
+              <div id="status">Nyomj OK gombot a mérés indításához</div>
+              <button id="startBtn" tabindex="0">MÉRÉS INDÍTÁSA</button>
+            </div>
+            <script src="app.js"></script>
+          </body>
+          </html>
+          EOF
+
+          cat <<'EOF' > app/style.css
+          body { background:#121212; color:#fff; font-family:sans-serif; display:flex; justify-content:center; align-items:center; height:100vh; margin:0; overflow:hidden; }
+          .container { text-align:center; width:80%; }
+          h1 { font-size:48px; margin-bottom:40px; color:#e0e0e0; }
+          .results { display:flex; justify-content:space-around; margin-bottom:40px; }
+          .card { background:#1e1e1e; padding:40px; border-radius:16px; width:25%; border:2px solid #333; }
+          .label { font-size:24px; color:#888; margin-bottom:15px; }
+          .value { font-size:64px; font-weight:bold; color:#00e676; }
+          .value small { font-size:24px; color:#aaa; }
+          #status { font-size:28px; margin-bottom:40px; color:#bbb; }
+          button { font-size:32px; padding:20px 60px; border-radius:12px; border:none; background:#2979ff; color:#fff; cursor:pointer; outline:none; }
+          button:focus, button:hover { background:#448aff; transform:scale(1.05); }
+          button:disabled { background:#555; transform:none; }
+          EOF
+
+          cat <<'EOF' > app/app.js
+          const startBtn = document.getElementById('startBtn');
+          const statusEl = document.getElementById('status');
+          const pingEl = document.getElementById('ping');
+          const downEl = document.getElementById('download');
+          const upEl = document.getElementById('upload');
+          window.onload = () => startBtn.focus();
+          document.addEventListener('keydown', (e) => {
+            if (e.keyCode === 13 && !startBtn.disabled) startTest();
+            else if (e.keyCode === 461 && window.webOS && window.webOS.platformBack) window.webOS.platformBack();
+          });
+          startBtn.addEventListener('click', startTest);
+          async function startTest() {
+            startBtn.disabled = true;
+            pingEl.textContent = downEl.textContent = upEl.textContent = '--';
+            try {
+              statusEl.textContent = 'Ping mérése...';
+              const t0 = performance.now();
+              await fetch('https://speed.cloudflare.com/__down?bytes=0&t=' + Date.now(), { cache: 'no-store' });
+              pingEl.textContent = Math.round(performance.now() - t0);
+
+              statusEl.textContent = 'Letöltési sebesség mérése...';
+              const d0 = performance.now();
+              const res = await fetch('https://speed.cloudflare.com/__down?bytes=25000000&t=' + Date.now(), { cache: 'no-store' });
+              const buf = await res.arrayBuffer();
+              downEl.textContent = ((buf.byteLength * 8) / ((performance.now() - d0) / 1000) / 1e6).toFixed(1);
+
+              statusEl.textContent = 'Feltöltési sebesség mérése...';
+              const payload = new Uint8Array(10000000);
+              const u0 = performance.now();
+              await fetch('https://speed.cloudflare.com/__up', { method: 'POST', body: payload, cache: 'no-store' });
+              upEl.textContent = ((payload.byteLength * 8) / ((performance.now() - u0) / 1000) / 1e6).toFixed(1);
+
+              statusEl.textContent = 'Mérés kész!';
+            } catch (err) {
+              statusEl.textContent = 'Hiba: ' + err.message;
+            } finally {
+              startBtn.disabled = false;
+              startBtn.focus();
+            }
+          }
+          EOF
+
+          python3 - <<'PY'
+          import zlib, struct
+          def make_png(w, h, path):
+              raw = b''.join(b'\x00' + b'\x29\x79\xff\xff' * w for _ in range(h))
+              def chunk(tag, data):
+                  return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
+              png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b'')
+              open(path, 'wb').write(png)
+          make_png(80, 80, 'app/icon.png')
+          make_png(130, 130, 'app/largeIcon.png')
+          PY
+
+      - name: Install webOS CLI
+        run: npm install -g @webos-tools/cli
+
+      - name: Package IPK
+        run: ares-package app -o dist
+
+      - name: Upload IPK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: webos-speedtest-ipk
+          path: dist/*.ipk
