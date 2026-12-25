@@ -27,7 +27,7 @@ jobs:
           cat <<'EOF' > app/appinfo.json
           {
             "id": "hu.sajat.speedtest",
-            "version": "1.0.3",
+            "version": "1.0.4",
             "vendor": "DIY",
             "type": "web",
             "main": "index.html",
@@ -195,6 +195,8 @@ jobs:
           rsvg-convert -w 80 -h 80 app/icon.svg -o app/icon.png
           rsvg-convert -w 130 -h 130 app/icon.svg -o app/largeIcon.png
           rm -f app/icon.svg
+          test -s app/icon.png && test -s app/largeIcon.png
+          ls -lh app/icon.png app/largeIcon.png
 
       - name: Install webOS CLI
         run: npm install -g @webos-tools/cli
