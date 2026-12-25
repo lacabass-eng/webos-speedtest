@@ -26,7 +26,7 @@ jobs:
           cat <<'EOF' > app/appinfo.json
           {
             "id": "hu.sajat.speedtest",
-            "version": "1.0.0",
+            "version": "1.0.1",
             "vendor": "DIY",
             "type": "web",
             "main": "index.html",
@@ -82,32 +82,78 @@ jobs:
           const pingEl = document.getElementById('ping');
           const downEl = document.getElementById('download');
           const upEl = document.getElementById('upload');
+
           window.onload = () => startBtn.focus();
+
           document.addEventListener('keydown', (e) => {
             if (e.keyCode === 13 && !startBtn.disabled) startTest();
             else if (e.keyCode === 461 && window.webOS && window.webOS.platformBack) window.webOS.platformBack();
           });
+
           startBtn.addEventListener('click', startTest);
+
+          function median(values) {
+            const sorted = [...values].sort((a, b) => a - b);
+            const mid = Math.floor(sorted.length / 2);
+            return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+          }
+
+          async function pingOnce() {
+            const t0 = performance.now();
+            await fetch('https://speed.cloudflare.com/__down?bytes=0&t=' + Date.now() + '_' + Math.random(), { cache: 'no-store' });
+            return performance.now() - t0;
+          }
+
+          async function measurePing() {
+            // Bemelegítő kérés (DNS/TLS kézfogás kiszűrése)
+            await pingOnce();
+            const samples = [];
+            for (let i = 0; i < 5; i++) {
+              samples.push(await pingOnce());
+            }
+            return median(samples);
+          }
+
+          async function measureParallelDownload(streams = 4, bytesPerStream = 15000000) {
+            const t0 = performance.now();
+            const tasks = Array.from({ length: streams }, (_, idx) =>
+              fetch(`https://speed.cloudflare.com/__down?bytes=${bytesPerStream}&t=${Date.now()}_${idx}`, { cache: 'no-store' })
+                .then((res) => res.arrayBuffer())
+                .then((buf) => buf.byteLength)
+            );
+            const sizes = await Promise.all(tasks);
+            const elapsedSec = Math.max((performance.now() - t0) / 1000, 0.001);
+            const totalBytes = sizes.reduce((sum, n) => sum + n, 0);
+            return (totalBytes * 8) / elapsedSec / 1e6;
+          }
+
+          async function measureUpload(bytes = 10000000) {
+            const payload = new Uint8Array(bytes);
+            const t0 = performance.now();
+            await fetch('https://speed.cloudflare.com/__up', {
+              method: 'POST',
+              body: payload,
+              cache: 'no-store'
+            });
+            const elapsedSec = Math.max((performance.now() - t0) / 1000, 0.001);
+            return (bytes * 8) / elapsedSec / 1e6;
+          }
+
           async function startTest() {
             startBtn.disabled = true;
             pingEl.textContent = downEl.textContent = upEl.textContent = '--';
             try {
-              statusEl.textContent = 'Ping mérése...';
-              const t0 = performance.now();
-              await fetch('https://speed.cloudflare.com/__down?bytes=0&t=' + Date.now(), { cache: 'no-store' });
-              pingEl.textContent = Math.round(performance.now() - t0);
+              statusEl.textContent = 'Ping mérése (medián)...';
+              const pingMs = await measurePing();
+              pingEl.textContent = Math.round(pingMs);
 
-              statusEl.textContent = 'Letöltési sebesség mérése...';
-              const d0 = performance.now();
-              const res = await fetch('https://speed.cloudflare.com/__down?bytes=25000000&t=' + Date.now(), { cache: 'no-store' });
-              const buf = await res.arrayBuffer();
-              downEl.textContent = ((buf.byteLength * 8) / ((performance.now() - d0) / 1000) / 1e6).toFixed(1);
+              statusEl.textContent = 'Letöltési sebesség mérése (4 szál)...';
+              const downMbps = await measureParallelDownload(4, 15000000);
+              downEl.textContent = downMbps.toFixed(1);
 
               statusEl.textContent = 'Feltöltési sebesség mérése...';
-              const payload = new Uint8Array(10000000);
-              const u0 = performance.now();
-              await fetch('https://speed.cloudflare.com/__up', { method: 'POST', body: payload, cache: 'no-store' });
-              upEl.textContent = ((payload.byteLength * 8) / ((performance.now() - u0) / 1000) / 1e6).toFixed(1);
+              const upMbps = await measureUpload(10000000);
+              upEl.textContent = upMbps.toFixed(1);
 
               statusEl.textContent = 'Mérés kész!';
             } catch (err) {
