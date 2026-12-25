@@ -26,7 +26,7 @@ jobs:
           cat <<'EOF' > app/appinfo.json
           {
             "id": "hu.sajat.speedtest",
-            "version": "1.0.1",
+            "version": "1.0.2",
             "vendor": "DIY",
             "type": "web",
             "main": "index.html",
@@ -67,13 +67,13 @@ jobs:
           h1 { font-size:48px; margin-bottom:40px; color:#e0e0e0; }
           .results { display:flex; justify-content:space-around; margin-bottom:40px; }
           .card { background:#1e1e1e; padding:40px; border-radius:16px; width:25%; border:2px solid #333; }
-          .label { font-size:24px; color:#888; margin-bottom:15px; }
+          .label { font-size:24px; color:#9aa4b2; margin-bottom:15px; }
           .value { font-size:64px; font-weight:bold; color:#00e676; }
-          .value small { font-size:24px; color:#aaa; }
-          #status { font-size:28px; margin-bottom:40px; color:#bbb; }
-          button { font-size:32px; padding:20px 60px; border-radius:12px; border:none; background:#2979ff; color:#fff; cursor:pointer; outline:none; }
-          button:focus, button:hover { background:#448aff; transform:scale(1.05); }
-          button:disabled { background:#555; transform:none; }
+          .value small { font-size:24px; color:#cbd5e1; }
+          #status { font-size:28px; margin-bottom:40px; color:#e2e8f0; }
+          button { font-size:32px; padding:20px 60px; border-radius:12px; border:3px solid #93c5fd; background:#1d4ed8; color:#ffffff; font-weight:700; cursor:pointer; outline:none; }
+          button:focus, button:hover { background:#e0f2fe; color:#091326; border-color:#ffffff; transform:scale(1.03); }
+          button:disabled { background:#334155; color:#94a3b8; border-color:#475569; transform:none; }
           EOF
 
           cat <<'EOF' > app/app.js
@@ -100,12 +100,12 @@ jobs:
 
           async function pingOnce() {
             const t0 = performance.now();
-            await fetch('https://speed.cloudflare.com/__down?bytes=0&t=' + Date.now() + '_' + Math.random(), { cache: 'no-store' });
+            const res = await fetch('https://speed.cloudflare.com/__down?bytes=0&t=' + Date.now() + '_' + Math.random(), { cache: 'no-store' });
+            if (!res.ok) throw new Error('Ping HTTP ' + res.status);
             return performance.now() - t0;
           }
 
           async function measurePing() {
-            // Bemelegítő kérés (DNS/TLS kézfogás kiszűrése)
             await pingOnce();
             const samples = [];
             for (let i = 0; i < 5; i++) {
@@ -114,27 +114,33 @@ jobs:
             return median(samples);
           }
 
-          async function measureParallelDownload(streams = 4, bytesPerStream = 15000000) {
+          async function fetchChunk(bytes, tag) {
+            const res = await fetch(`https://speed.cloudflare.com/__down?bytes=${bytes}&t=${Date.now()}_${tag}`, { cache: 'no-store' });
+            if (!res.ok) throw new Error('Letöltés HTTP ' + res.status);
+            const buf = await res.arrayBuffer();
+            return buf.byteLength;
+          }
+
+          async function measureDownload(streams = 2, bytesPerStream = 4000000) {
             const t0 = performance.now();
-            const tasks = Array.from({ length: streams }, (_, idx) =>
-              fetch(`https://speed.cloudflare.com/__down?bytes=${bytesPerStream}&t=${Date.now()}_${idx}`, { cache: 'no-store' })
-                .then((res) => res.arrayBuffer())
-                .then((buf) => buf.byteLength)
+            const sizes = await Promise.all(
+              Array.from({ length: streams }, (_, idx) => fetchChunk(bytesPerStream, idx))
             );
-            const sizes = await Promise.all(tasks);
             const elapsedSec = Math.max((performance.now() - t0) / 1000, 0.001);
             const totalBytes = sizes.reduce((sum, n) => sum + n, 0);
+            if (totalBytes === 0) throw new Error('Üres letöltési válasz');
             return (totalBytes * 8) / elapsedSec / 1e6;
           }
 
-          async function measureUpload(bytes = 10000000) {
+          async function measureUpload(bytes = 4000000) {
             const payload = new Uint8Array(bytes);
             const t0 = performance.now();
-            await fetch('https://speed.cloudflare.com/__up', {
+            const res = await fetch('https://speed.cloudflare.com/__up', {
               method: 'POST',
               body: payload,
               cache: 'no-store'
             });
+            if (!res.ok) throw new Error('Feltöltés HTTP ' + res.status);
             const elapsedSec = Math.max((performance.now() - t0) / 1000, 0.001);
             return (bytes * 8) / elapsedSec / 1e6;
           }
@@ -147,17 +153,17 @@ jobs:
               const pingMs = await measurePing();
               pingEl.textContent = Math.round(pingMs);
 
-              statusEl.textContent = 'Letöltési sebesség mérése (4 szál)...';
-              const downMbps = await measureParallelDownload(4, 15000000);
+              statusEl.textContent = 'Letöltési sebesség mérése (2x4 MB)...';
+              const downMbps = await measureDownload(2, 4000000);
               downEl.textContent = downMbps.toFixed(1);
 
-              statusEl.textContent = 'Feltöltési sebesség mérése...';
-              const upMbps = await measureUpload(10000000);
+              statusEl.textContent = 'Feltöltési sebesség mérése (4 MB)...';
+              const upMbps = await measureUpload(4000000);
               upEl.textContent = upMbps.toFixed(1);
 
               statusEl.textContent = 'Mérés kész!';
             } catch (err) {
-              statusEl.textContent = 'Hiba: ' + err.message;
+              statusEl.textContent = 'Hiba: ' + (err && err.message ? err.message : String(err));
             } finally {
               startBtn.disabled = false;
               startBtn.focus();
