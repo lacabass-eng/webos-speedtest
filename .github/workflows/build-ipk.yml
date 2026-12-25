@@ -20,13 +20,14 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Prepare app files and icons
+      - name: Prepare app files and SVG icons
         run: |
           mkdir -p app dist
+
           cat <<'EOF' > app/appinfo.json
           {
             "id": "hu.sajat.speedtest",
-            "version": "1.0.2",
+            "version": "1.0.3",
             "vendor": "DIY",
             "type": "web",
             "main": "index.html",
@@ -171,17 +172,29 @@ jobs:
           }
           EOF
 
-          python3 - <<'PY'
-          import zlib, struct
-          def make_png(w, h, path):
-              raw = b''.join(b'\x00' + b'\x29\x79\xff\xff' * w for _ in range(h))
-              def chunk(tag, data):
-                  return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
-              png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b'')
-              open(path, 'wb').write(png)
-          make_png(80, 80, 'app/icon.png')
-          make_png(130, 130, 'app/largeIcon.png')
-          PY
+          cat <<'EOF' > app/icon.svg
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+            <defs>
+              <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#0b1320"/>
+                <stop offset="100%" stop-color="#111827"/>
+              </linearGradient>
+              <linearGradient id="arc" x1="0" y1="1" x2="1" y2="0">
+                <stop offset="0%" stop-color="#2979ff"/>
+                <stop offset="100%" stop-color="#00e676"/>
+              </linearGradient>
+            </defs>
+            <rect width="256" height="256" rx="44" fill="url(#bg)"/>
+            <path d="M44 176 A84 84 0 1 1 212 176" fill="none" stroke="#1f2937" stroke-width="22" stroke-linecap="round"/>
+            <path d="M44 176 A84 84 0 0 1 182 88" fill="none" stroke="url(#arc)" stroke-width="22" stroke-linecap="round"/>
+            <polygon points="138,76 104,136 129,136 118,184 156,122 130,122" fill="#00e676"/>
+          </svg>
+          EOF
+
+          sudo apt-get update -qq && sudo apt-get install -y -qq librsvg2-bin
+          rsvg-convert -w 80 -h 80 app/icon.svg -o app/icon.png
+          rsvg-convert -w 130 -h 130 app/icon.svg -o app/largeIcon.png
+          rm -f app/icon.svg
 
       - name: Install webOS CLI
         run: npm install -g @webos-tools/cli
