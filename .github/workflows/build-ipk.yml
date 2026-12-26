@@ -27,7 +27,7 @@ jobs:
           cat <<'EOF' > app/appinfo.json
           {
             "id": "hu.sajat.speedtest",
-            "version": "1.0.6",
+            "version": "1.0.7",
             "vendor": "DIY",
             "type": "web",
             "main": "index.html",
@@ -115,22 +115,85 @@ jobs:
             return median(samples);
           }
 
-          async function fetchChunk(bytes, tag) {
-            const res = await fetch(`https://speed.cloudflare.com/__down?bytes=${bytes}&t=${Date.now()}_${tag}`, { cache: 'no-store' });
-            if (!res.ok) throw new Error('Letöltés HTTP ' + res.status);
-            const buf = await res.arrayBuffer();
-            return buf.byteLength;
+          async function runDownloadStream(signal, streamIndex, onBytes) {
+            while (!signal.aborted) {
+              const url = `https://speed.cloudflare.com/__down?bytes=50000000&t=${Date.now()}_${streamIndex}_${Math.random()}`;
+              const res = await fetch(url, { cache: 'no-store', signal });
+              if (!res.ok) {
+                throw new Error('Letöltés HTTP ' + res.status);
+              }
+              if (!res.body || !res.body.getReader) {
+                const buf = await res.arrayBuffer();
+                onBytes(buf.byteLength);
+                continue;
+              }
+              const reader = res.body.getReader();
+              while (!signal.aborted) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (value && value.byteLength) {
+                  onBytes(value.byteLength);
+                }
+              }
+            }
           }
 
-          async function measureDownload(streams = 2, bytesPerStream = 4000000) {
-            const t0 = performance.now();
-            const sizes = await Promise.all(
-              Array.from({ length: streams }, (_, idx) => fetchChunk(bytesPerStream, idx))
+          async function measureDownloadRealtime(durationMs = 30000, streams = 2) {
+            const controller = new AbortController();
+            const startTime = performance.now();
+            let totalBytes = 0;
+            let lastSampleTime = startTime;
+            let lastSampleBytes = 0;
+            let smoothedMbps = 0;
+            let streamError = null;
+
+            const onBytes = (n) => {
+              totalBytes += n;
+            };
+
+            const uiTimer = setInterval(() => {
+              const now = performance.now();
+              const elapsedSec = Math.max((now - startTime) / 1000, 0.001);
+              const dtSec = Math.max((now - lastSampleTime) / 1000, 0.05);
+              const instMbps = ((totalBytes - lastSampleBytes) * 8) / dtSec / 1e6;
+              const avgMbps = (totalBytes * 8) / elapsedSec / 1e6;
+
+              smoothedMbps = smoothedMbps === 0 ? instMbps : (smoothedMbps * 0.65 + instMbps * 0.35);
+              lastSampleTime = now;
+              lastSampleBytes = totalBytes;
+
+              const remainingSec = Math.max(0, Math.ceil((durationMs - (now - startTime)) / 1000));
+              downEl.textContent = smoothedMbps.toFixed(1);
+              statusEl.textContent = `Letöltés realtime... ${remainingSec} mp (átlag: ${avgMbps.toFixed(1)} Mbps)`;
+            }, 250);
+
+            const stopTimer = setTimeout(() => {
+              controller.abort();
+            }, durationMs);
+
+            const workers = Array.from({ length: streams }, (_, idx) =>
+              runDownloadStream(controller.signal, idx, onBytes).catch((err) => {
+                if (err && err.name === 'AbortError') return;
+                streamError = err;
+                controller.abort();
+              })
             );
-            const elapsedSec = Math.max((performance.now() - t0) / 1000, 0.001);
-            const totalBytes = sizes.reduce((sum, n) => sum + n, 0);
-            if (totalBytes === 0) throw new Error('Üres letöltési válasz');
-            return (totalBytes * 8) / elapsedSec / 1e6;
+
+            try {
+              await Promise.all(workers);
+            } finally {
+              clearInterval(uiTimer);
+              clearTimeout(stopTimer);
+            }
+
+            const totalElapsedSec = Math.max((performance.now() - startTime) / 1000, 0.001);
+            if (totalBytes === 0 && streamError) {
+              throw streamError;
+            }
+            if (totalBytes === 0) {
+              throw new Error('Üres letöltési válasz');
+            }
+            return (totalBytes * 8) / totalElapsedSec / 1e6;
           }
 
           async function measureUpload(bytes = 4000000) {
@@ -154,15 +217,15 @@ jobs:
               const pingMs = await measurePing();
               pingEl.textContent = Math.round(pingMs);
 
-              statusEl.textContent = 'Letöltési sebesség mérése (2x4 MB)...';
-              const downMbps = await measureDownload(2, 4000000);
-              downEl.textContent = downMbps.toFixed(1);
+              statusEl.textContent = 'Letöltés realtime... 30 mp';
+              const avgDownMbps = await measureDownloadRealtime(30000, 2);
+              downEl.textContent = avgDownMbps.toFixed(1);
 
               statusEl.textContent = 'Feltöltési sebesség mérése (4 MB)...';
               const upMbps = await measureUpload(4000000);
               upEl.textContent = upMbps.toFixed(1);
 
-              statusEl.textContent = 'Mérés kész!';
+              statusEl.textContent = 'Mérés kész (30 mp átlag)!';
             } catch (err) {
               statusEl.textContent = 'Hiba: ' + (err && err.message ? err.message : String(err));
             } finally {
