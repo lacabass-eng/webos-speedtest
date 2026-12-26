@@ -27,7 +27,7 @@ jobs:
           cat <<'EOF' > app/appinfo.json
           {
             "id": "hu.sajat.speedtest",
-            "version": "1.0.7",
+            "version": "1.0.8",
             "vendor": "DIY",
             "type": "web",
             "main": "index.html",
@@ -54,6 +54,7 @@ jobs:
                 <div class="card"><div class="label">LETÖLTÉS</div><div class="value"><span id="download">--</span> <small>Mbps</small></div></div>
                 <div class="card"><div class="label">FELTÖLTÉS</div><div class="value"><span id="upload">--</span> <small>Mbps</small></div></div>
               </div>
+              <div class="progress-wrap"><div id="progressBar" class="progress-bar"></div></div>
               <div id="status">Nyomj OK gombot a mérés indításához</div>
               <button id="startBtn" tabindex="0">MÉRÉS INDÍTÁSA</button>
             </div>
@@ -66,12 +67,14 @@ jobs:
           body { background:#121212; color:#fff; font-family:sans-serif; display:flex; justify-content:center; align-items:center; height:100vh; margin:0; overflow:hidden; }
           .container { text-align:center; width:80%; }
           h1 { font-size:48px; margin-bottom:40px; color:#e0e0e0; }
-          .results { display:flex; justify-content:space-around; margin-bottom:40px; }
+          .results { display:flex; justify-content:space-around; margin-bottom:28px; }
           .card { background:#1e1e1e; padding:40px; border-radius:16px; width:25%; border:2px solid #333; }
           .label { font-size:24px; color:#9aa4b2; margin-bottom:15px; }
           .value { font-size:64px; font-weight:bold; color:#00e676; }
           .value small { font-size:24px; color:#cbd5e1; }
-          #status { font-size:28px; margin-bottom:40px; color:#e2e8f0; }
+          .progress-wrap { width:100%; height:10px; background:#262b36; border-radius:999px; overflow:hidden; margin-bottom:28px; }
+          .progress-bar { width:0%; height:100%; background:linear-gradient(90deg,#2979ff,#00e676); transition:width 0.2s linear; }
+          #status { font-size:28px; margin-bottom:36px; color:#e2e8f0; }
           button { font-size:32px; padding:20px 60px; border-radius:12px; border:3px solid #93c5fd; background:#1d4ed8; color:#ffffff; font-weight:700; cursor:pointer; outline:none; }
           button:focus, button:hover { background:#e0f2fe; color:#091326; border-color:#ffffff; transform:scale(1.03); }
           button:disabled { background:#334155; color:#94a3b8; border-color:#475569; transform:none; }
@@ -83,6 +86,7 @@ jobs:
           const pingEl = document.getElementById('ping');
           const downEl = document.getElementById('download');
           const upEl = document.getElementById('upload');
+          const progressBar = document.getElementById('progressBar');
 
           window.onload = () => startBtn.focus();
 
@@ -92,6 +96,10 @@ jobs:
           });
 
           startBtn.addEventListener('click', startTest);
+
+          function setProgress(pct) {
+            progressBar.style.width = Math.max(0, Math.min(100, pct)).toFixed(1) + '%';
+          }
 
           function median(values) {
             const sorted = [...values].sort((a, b) => a - b);
@@ -162,7 +170,9 @@ jobs:
               lastSampleTime = now;
               lastSampleBytes = totalBytes;
 
+              const elapsedRatio = Math.min(1, (now - startTime) / durationMs);
               const remainingSec = Math.max(0, Math.ceil((durationMs - (now - startTime)) / 1000));
+              setProgress(elapsedRatio * 70);
               downEl.textContent = smoothedMbps.toFixed(1);
               statusEl.textContent = `Letöltés realtime... ${remainingSec} mp (átlag: ${avgMbps.toFixed(1)} Mbps)`;
             }, 250);
@@ -196,21 +206,93 @@ jobs:
             return (totalBytes * 8) / totalElapsedSec / 1e6;
           }
 
-          async function measureUpload(bytes = 4000000) {
-            const payload = new Uint8Array(bytes);
-            const t0 = performance.now();
-            const res = await fetch('https://speed.cloudflare.com/__up', {
-              method: 'POST',
-              body: payload,
-              cache: 'no-store'
+          function sendUploadChunk(bytes, timeoutMs) {
+            return new Promise((resolve, reject) => {
+              const xhr = new XMLHttpRequest();
+              const payload = new Uint8Array(bytes);
+              let settled = false;
+              let lastLoaded = 0;
+
+              const timer = setTimeout(() => {
+                settled = true;
+                xhr.abort();
+                resolve({ bytesSent: lastLoaded, timedOut: true });
+              }, timeoutMs);
+
+              xhr.open('POST', 'https://speed.cloudflare.com/__up?t=' + Date.now() + '_' + Math.random(), true);
+              xhr.upload.onprogress = (e) => {
+                if (e.lengthComputable) {
+                  lastLoaded = Math.max(lastLoaded, e.loaded);
+                }
+              };
+              xhr.onload = () => {
+                if (settled) return;
+                clearTimeout(timer);
+                settled = true;
+                if (xhr.status >= 200 && xhr.status < 300) {
+                  resolve({ bytesSent: bytes, timedOut: false });
+                } else {
+                  reject(new Error('Feltöltés HTTP ' + xhr.status));
+                }
+              };
+              xhr.onerror = () => {
+                if (settled) return;
+                clearTimeout(timer);
+                settled = true;
+                reject(new Error('Feltöltési hálózati hiba'));
+              };
+              xhr.send(payload);
             });
-            if (!res.ok) throw new Error('Feltöltés HTTP ' + res.status);
-            const elapsedSec = Math.max((performance.now() - t0) / 1000, 0.001);
-            return (bytes * 8) / elapsedSec / 1e6;
+          }
+
+          async function measureUploadRealtime(durationMs = 15000, chunkBytes = 6000000) {
+            const startTime = performance.now();
+            let totalBytes = 0;
+            let smoothedMbps = 0;
+            let lastError = null;
+
+            const uiTimer = setInterval(() => {
+              const now = performance.now();
+              const elapsedSec = Math.max((now - startTime) / 1000, 0.001);
+              const avgMbps = (totalBytes * 8) / elapsedSec / 1e6;
+              smoothedMbps = smoothedMbps === 0 ? avgMbps : (smoothedMbps * 0.6 + avgMbps * 0.4);
+
+              const elapsedRatio = Math.min(1, (now - startTime) / durationMs);
+              const remainingSec = Math.max(0, Math.ceil((durationMs - (now - startTime)) / 1000));
+              setProgress(70 + elapsedRatio * 30);
+              upEl.textContent = smoothedMbps.toFixed(1);
+              statusEl.textContent = `Feltöltés realtime... ${remainingSec} mp (átlag: ${avgMbps.toFixed(1)} Mbps)`;
+            }, 250);
+
+            try {
+              while (performance.now() - startTime < durationMs) {
+                const remainingMs = Math.max(500, durationMs - (performance.now() - startTime));
+                try {
+                  const res = await sendUploadChunk(chunkBytes, remainingMs);
+                  totalBytes += res.bytesSent;
+                  if (res.timedOut) break;
+                } catch (err) {
+                  lastError = err;
+                  break;
+                }
+              }
+            } finally {
+              clearInterval(uiTimer);
+            }
+
+            const totalElapsedSec = Math.max((performance.now() - startTime) / 1000, 0.001);
+            if (totalBytes === 0 && lastError) {
+              throw lastError;
+            }
+            if (totalBytes === 0) {
+              throw new Error('Üres feltöltési válasz');
+            }
+            return (totalBytes * 8) / totalElapsedSec / 1e6;
           }
 
           async function startTest() {
             startBtn.disabled = true;
+            setProgress(0);
             pingEl.textContent = downEl.textContent = upEl.textContent = '--';
             try {
               statusEl.textContent = 'Ping mérése (medián)...';
@@ -221,11 +303,12 @@ jobs:
               const avgDownMbps = await measureDownloadRealtime(30000, 2);
               downEl.textContent = avgDownMbps.toFixed(1);
 
-              statusEl.textContent = 'Feltöltési sebesség mérése (4 MB)...';
-              const upMbps = await measureUpload(4000000);
-              upEl.textContent = upMbps.toFixed(1);
+              statusEl.textContent = 'Feltöltés realtime... 15 mp';
+              const avgUpMbps = await measureUploadRealtime(15000, 6000000);
+              upEl.textContent = avgUpMbps.toFixed(1);
 
-              statusEl.textContent = 'Mérés kész (30 mp átlag)!';
+              setProgress(100);
+              statusEl.textContent = 'Mérés kész (30 mp le / 15 mp fel)!';
             } catch (err) {
               statusEl.textContent = 'Hiba: ' + (err && err.message ? err.message : String(err));
             } finally {
