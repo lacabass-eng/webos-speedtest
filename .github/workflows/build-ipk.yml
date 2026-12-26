@@ -27,7 +27,7 @@ jobs:
           cat <<'EOF' > app/appinfo.json
           {
             "id": "hu.sajat.speedtest",
-            "version": "1.0.5",
+            "version": "1.0.6",
             "vendor": "DIY",
             "type": "web",
             "main": "index.html",
@@ -122,10 +122,7 @@ jobs:
             return buf.byteLength;
           }
 
-          async function measureDownload(streams = 4, bytesPerStream = 12000000) {
-            // Rövid bemelegítő kör a kapcsolat és a WebView puffer felpörgetéséhez
-            await fetchChunk(2000000, 'warmup');
-
+          async function measureDownload(streams = 2, bytesPerStream = 4000000) {
             const t0 = performance.now();
             const sizes = await Promise.all(
               Array.from({ length: streams }, (_, idx) => fetchChunk(bytesPerStream, idx))
@@ -136,7 +133,7 @@ jobs:
             return (totalBytes * 8) / elapsedSec / 1e6;
           }
 
-          async function measureUpload(bytes = 6000000) {
+          async function measureUpload(bytes = 4000000) {
             const payload = new Uint8Array(bytes);
             const t0 = performance.now();
             const res = await fetch('https://speed.cloudflare.com/__up', {
@@ -157,12 +154,12 @@ jobs:
               const pingMs = await measurePing();
               pingEl.textContent = Math.round(pingMs);
 
-              statusEl.textContent = 'Letöltési sebesség mérése (4x12 MB)...';
-              const downMbps = await measureDownload(4, 12000000);
+              statusEl.textContent = 'Letöltési sebesség mérése (2x4 MB)...';
+              const downMbps = await measureDownload(2, 4000000);
               downEl.textContent = downMbps.toFixed(1);
 
-              statusEl.textContent = 'Feltöltési sebesség mérése (6 MB)...';
-              const upMbps = await measureUpload(6000000);
+              statusEl.textContent = 'Feltöltési sebesség mérése (4 MB)...';
+              const upMbps = await measureUpload(4000000);
               upEl.textContent = upMbps.toFixed(1);
 
               statusEl.textContent = 'Mérés kész!';
