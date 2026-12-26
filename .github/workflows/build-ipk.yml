@@ -162,4 +162,221 @@ jobs:
             const uiTimer = setInterval(() => {
               const now = performance.now();
               const elapsedSec = Math.max((now - startTime) / 1000, 0.001);
-              const dtSec = Math.
+              const dtSec = Math.max((now - lastSampleTime) / 1000, 0.05);
+              const instMbps = ((totalBytes - lastSampleBytes) * 8) / dtSec / 1e6;
+              const avgMbps = (totalBytes * 8) / elapsedSec / 1e6;
+
+              smoothedMbps = smoothedMbps === 0 ? instMbps : (smoothedMbps * 0.65 + instMbps * 0.35);
+              lastSampleTime = now;
+              lastSampleBytes = totalBytes;
+
+              const elapsedRatio = Math.min(1, (now - startTime) / durationMs);
+              const remainingSec = Math.max(0, Math.ceil((durationMs - (now - startTime)) / 1000));
+              setProgress(elapsedRatio * 70);
+              downEl.textContent = smoothedMbps.toFixed(1);
+              statusEl.textContent = `Letöltés realtime... ${remainingSec} mp (átlag: ${avgMbps.toFixed(1)} Mbps)`;
+            }, 250);
+
+            const stopTimer = setTimeout(() => {
+              controller.abort();
+            }, durationMs);
+
+            const workers = Array.from({ length: streams }, (_, idx) =>
+              runDownloadStream(controller.signal, idx, onBytes).catch((err) => {
+                if (err && err.name === 'AbortError') return;
+                streamError = err;
+                controller.abort();
+              })
+            );
+
+            try {
+              await Promise.all(workers);
+            } finally {
+              clearInterval(uiTimer);
+              clearTimeout(stopTimer);
+            }
+
+            const totalElapsedSec = Math.max((performance.now() - startTime) / 1000, 0.001);
+            if (totalBytes === 0 && streamError) {
+              throw streamError;
+            }
+            if (totalBytes === 0) {
+              throw new Error('Üres letöltési válasz');
+            }
+            return (totalBytes * 8) / totalElapsedSec / 1e6;
+          }
+
+          function sendUploadChunk(bytes, timeoutMs, onDelta) {
+            return new Promise((resolve, reject) => {
+              const xhr = new XMLHttpRequest();
+              const payload = new Uint8Array(bytes);
+              let settled = false;
+              let reportedLoaded = 0;
+
+              const flushDelta = (nextLoaded) => {
+                const clamped = Math.min(bytes, Math.max(reportedLoaded, nextLoaded));
+                const delta = clamped - reportedLoaded;
+                if (delta > 0) {
+                  reportedLoaded = clamped;
+                  onDelta(delta);
+                }
+              };
+
+              const timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                xhr.abort();
+                resolve({ timedOut: true, error: null });
+              }, timeoutMs);
+
+              xhr.open('POST', 'https://speed.cloudflare.com/__up?t=' + Date.now() + '_' + Math.random(), true);
+              xhr.upload.onprogress = (e) => {
+                if (e.lengthComputable) {
+                  flushDelta(e.loaded);
+                }
+              };
+              xhr.onload = () => {
+                if (settled) return;
+                clearTimeout(timer);
+                settled = true;
+                if (xhr.status >= 200 && xhr.status < 300) {
+                  flushDelta(bytes);
+                  resolve({ timedOut: false, error: null });
+                } else {
+                  resolve({ timedOut: false, error: new Error('Feltöltés HTTP ' + xhr.status) });
+                }
+              };
+              xhr.onerror = () => {
+                if (settled) return;
+                clearTimeout(timer);
+                settled = true;
+                resolve({ timedOut: false, error: new Error('Feltöltési hálózati hiba') });
+              };
+              xhr.send(payload);
+            });
+          }
+
+          async function measureUploadRealtime(durationMs = 15000, chunkBytes = 2000000) {
+            const startTime = performance.now();
+            let totalBytes = 0;
+            let lastSampleTime = startTime;
+            let lastSampleBytes = 0;
+            let smoothedMbps = 0;
+            let lastError = null;
+
+            const addBytes = (delta) => {
+              totalBytes += delta;
+            };
+
+            const uiTimer = setInterval(() => {
+              const now = performance.now();
+              const elapsedSec = Math.max((now - startTime) / 1000, 0.001);
+              const dtSec = Math.max((now - lastSampleTime) / 1000, 0.05);
+              const instMbps = ((totalBytes - lastSampleBytes) * 8) / dtSec / 1e6;
+              const avgMbps = (totalBytes * 8) / elapsedSec / 1e6;
+
+              if (totalBytes > 0) {
+                smoothedMbps = smoothedMbps === 0 ? avgMbps : (smoothedMbps * 0.65 + instMbps * 0.35);
+              }
+              lastSampleTime = now;
+              lastSampleBytes = totalBytes;
+
+              const elapsedRatio = Math.min(1, (now - startTime) / durationMs);
+              const remainingSec = Math.max(0, Math.ceil((durationMs - (now - startTime)) / 1000));
+              setProgress(70 + elapsedRatio * 30);
+              upEl.textContent = smoothedMbps.toFixed(1);
+              statusEl.textContent = `Feltöltés realtime... ${remainingSec} mp (átlag: ${avgMbps.toFixed(1)} Mbps)`;
+            }, 250);
+
+            try {
+              while (performance.now() - startTime < durationMs) {
+                const remainingMs = Math.max(500, durationMs - (performance.now() - startTime));
+                const res = await sendUploadChunk(chunkBytes, remainingMs, addBytes);
+                if (res.error) {
+                  lastError = res.error;
+                  break;
+                }
+                if (res.timedOut) break;
+              }
+            } finally {
+              clearInterval(uiTimer);
+            }
+
+            const totalElapsedSec = Math.max((performance.now() - startTime) / 1000, 0.001);
+            if (totalBytes === 0) {
+              return { avgMbps: 0, error: lastError || new Error('Nem érkezett feltöltési haladás') };
+            }
+            return { avgMbps: (totalBytes * 8) / totalElapsedSec / 1e6, error: lastError };
+          }
+
+          async function startTest() {
+            startBtn.disabled = true;
+            setProgress(0);
+            pingEl.textContent = downEl.textContent = upEl.textContent = '--';
+            try {
+              statusEl.textContent = 'Ping mérése (medián)...';
+              const pingMs = await measurePing();
+              pingEl.textContent = Math.round(pingMs);
+
+              statusEl.textContent = 'Letöltés realtime... 30 mp';
+              const avgDownMbps = await measureDownloadRealtime(30000, 2);
+              downEl.textContent = avgDownMbps.toFixed(1);
+
+              statusEl.textContent = 'Feltöltés realtime... 15 mp';
+              const upResult = await measureUploadRealtime(15000, 2000000);
+              upEl.textContent = upResult.avgMbps.toFixed(1);
+
+              setProgress(100);
+              if (upResult.error && upResult.avgMbps === 0) {
+                statusEl.textContent = 'Kész (feltöltés hiba: ' + upResult.error.message + ')';
+              } else if (upResult.error) {
+                statusEl.textContent = 'Kész (részleges feltöltés: ' + upResult.error.message + ')';
+              } else {
+                statusEl.textContent = 'Mérés kész (30 mp le / 15 mp fel)!';
+              }
+            } catch (err) {
+              statusEl.textContent = 'Hiba: ' + (err && err.message ? err.message : String(err));
+            } finally {
+              startBtn.disabled = false;
+              startBtn.focus();
+            }
+          }
+          EOF
+
+          cat <<'EOF' > app/icon.svg
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+            <defs>
+              <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#0b1320"/>
+                <stop offset="100%" stop-color="#111827"/>
+              </linearGradient>
+              <linearGradient id="arc" x1="0" y1="1" x2="1" y2="0">
+                <stop offset="0%" stop-color="#2979ff"/>
+                <stop offset="100%" stop-color="#00e676"/>
+              </linearGradient>
+            </defs>
+            <rect width="256" height="256" rx="44" fill="url(#bg)"/>
+            <path d="M44 176 A84 84 0 1 1 212 176" fill="none" stroke="#1f2937" stroke-width="22" stroke-linecap="round"/>
+            <path d="M44 176 A84 84 0 0 1 182 88" fill="none" stroke="url(#arc)" stroke-width="22" stroke-linecap="round"/>
+            <polygon points="138,76 104,136 129,136 118,184 156,122 130,122" fill="#00e676"/>
+          </svg>
+          EOF
+
+          sudo apt-get update -qq && sudo apt-get install -y -qq librsvg2-bin
+          rsvg-convert -w 80 -h 80 app/icon.svg -o app/icon.png
+          rsvg-convert -w 130 -h 130 app/icon.svg -o app/largeIcon.png
+          rm -f app/icon.svg
+          test -s app/icon.png && test -s app/largeIcon.png
+          ls -lh app/icon.png app/largeIcon.png
+
+      - name: Install webOS CLI
+        run: npm install -g @webos-tools/cli
+
+      - name: Package IPK
+        run: ares-package app -o dist
+
+      - name: Upload IPK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: webos-speedtest-ipk
+          path: dist/*.ipk
